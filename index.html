@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Moto Tracker Ultra (Safe Mode)</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        :root { --bg: #0f0f0f; --panel: #1a1a1a; --accent: #e74c3c; --text: #eee; }
+        body { font-family: sans-serif; margin: 0; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+        #dashboard { display: grid; grid-template-columns: repeat(4, 1fr); background: var(--panel); padding: 10px; border-bottom: 2px solid #333; text-align: center; }
+        .label { font-size: 0.7rem; color: #888; }
+        .value { font-size: 1.1rem; font-weight: bold; color: var(--accent); display: block; }
+        #map { flex-grow: 1; width: 100%; }
+        #controls { padding: 15px; background: var(--panel); display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+        button { padding: 12px; border: none; border-radius: 8px; font-weight: bold; cursor: pointer; color: white; }
+        .btn-start { background: #2ecc71; grid-column: span 2; }
+        .btn-stop { background: #e74c3c; grid-column: span 2; }
+        .btn-sec { background: #34495e; }
+        #importGpx { display: none; }
+    </style>
+</head>
+<body>
+
+<div id="dashboard">
+    <div class="stat"><span class="label">Km/h</span><span class="value" id="speed">0</span></div>
+    <div class="stat"><span class="label">Km Tot</span><span class="value" id="dist">0.0</span></div>
+    <div class="stat"><span class="label">Alt</span><span class="value" id="alt">-</span></div>
+    <div class="stat"><span class="label">Tempo</span><span class="value" id="timer">00:00</span></div>
+</div>
+
+<div id="map"></div>
+
+<div id="controls">
+    <button class="btn-start" id="btnStart" onclick="toggleTracking(true)">INIZIA GIRO</button>
+    <button class="btn-stop" id="btnStop" onclick="toggleTracking(false)" style="display:none">STOP / SALVA</button>
+    <button class="btn-sec" onclick="document.getElementById('importGpx').click()">IMPORTA</button>
+    <button class="btn-sec" onclick="exportGPX()">ESPORTA</button>
+    <input type="file" id="importGpx" accept=".gpx" onchange="importGPX(event)">
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+    let map, watchId, startTime, timerInterval;
+    let trackPoints = [];
+    let totalDistance = 0;
+
+    // Inizializzazione Mappa
+    map = L.map('map', { zoomControl: false }).setView([41.9, 12.5], 6);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+
+    // Al caricamento, controlla se ci sono backup
+    window.onload = () => {
+        const savedData = localStorage.getItem('moto_track_backup');
+        if (savedData) {
+            if (confirm("Ho trovato un giro non salvato. Vuoi ripristinarlo?")) {
+                trackPoints = JSON.parse(savedData);
+                totalDistance = parseFloat(localStorage.getItem('moto_dist_backup') || 0);
+                document.getElementById('dist').innerText = (totalDistance / 1000).toFixed(2);
+                reconstructPath();
+            } else {
+                clearBackup();
+            }
+        }
+    };
+
+    function reconstructPath() {
+        if (trackPoints.length < 2) return;
+        const coords = trackPoints.map(p => [p.lat, p.lon]);
+        const poly = L.polyline(coords, {color: '#e74c3c', weight: 6}).addTo(map);
+        map.fitBounds(poly.getBounds());
+    }
+
+    function toggleTracking(start) {
+        if (start) {
+            trackPoints = []; totalDistance = 0; startTime = new Date();
+            clearBackup();
+            document.getElementById('btnStart').style.display = 'none';
+            document.getElementById('btnStop').style.display = 'block';
+            watchId = navigator.geolocation.watchPosition(updatePosition, null, { enableHighAccuracy: true });
+            timerInterval = setInterval(updateTimer, 1000);
+        } else {
+            navigator.geolocation.clearWatch(watchId);
+            clearInterval(timerInterval);
+            document.getElementById('btnStart').style.display = 'block';
+            document.getElementById('btnStop').style.display = 'none';
+            alert("Giro terminato. Ricordati di ESPORTARE il file!");
+        }
+    }
+
+    function updatePosition(pos) {
+        const { latitude, longitude, speed, accuracy, altitude } = pos.coords;
+        if (accuracy > 30) return;
+
+        const currentPos = L.latLng(latitude, longitude);
+        const speedKmh = speed > 0.5 ? Math.round(speed * 3.6) : 0;
+
+        if (trackPoints.length > 0) {
+            const lastPoint = trackPoints[trackPoints.length - 1];
+            const lastLatLng = L.latLng(lastPoint.lat, lastPoint.lon);
+            const dist = currentPos.distanceTo(lastLatLng);
+            if (dist < 3) return; 
+            totalDistance += dist;
+
+            L.polyline([lastLatLng, currentPos], {
+                color: speedKmh > 70 ? '#e74c3c' : (speedKmh > 40 ? '#f1c40f' : '#2ecc71'),
+                weight: 6
+            }).addTo(map);
+        }
+
+        document.getElementById('speed').innerText = speedKmh;
+        document.getElementById('dist').innerText = (totalDistance / 1000).toFixed(2);
+        document.getElementById('alt').innerText = altitude ? Math.round(altitude) + "m" : "-";
+
+        trackPoints.push({ lat: latitude, lon: longitude, alt: altitude, time: new Date().toISOString() });
+        
+        // SALVATAGGIO BACKUP AUTOMATICO
+        localStorage.setItem('moto_track_backup', JSON.stringify(trackPoints));
+        localStorage.setItem('moto_dist_backup', totalDistance);
+        
+        map.panTo(currentPos);
+    }
+
+    function updateTimer() {
+        const diff = Math.floor((new Date() - startTime) / 1000);
+        document.getElementById('timer').innerText = `${String(Math.floor(diff / 60)).padStart(2, '0')}:${String(diff % 60).padStart(2, '0')}`;
+    }
+
+    function clearBackup() {
+        localStorage.removeItem('moto_track_backup');
+        localStorage.removeItem('moto_dist_backup');
+    }
+
+    function exportGPX() {
+        if (!trackPoints.length) return alert("Nessun dato!");
+        let gpx = `<?xml version="1.0" encoding="UTF-8"?><gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1"><trk><trkseg>`;
+        trackPoints.forEach(p => {
+            gpx += `<trkpt lat="${p.lat}" lon="${p.lon}">${p.alt ? `<ele>${p.alt}</ele>` : ''}<time>${p.time}</time></trkpt>`;
+        });
+        gpx += `</trkseg></trk></gpx>`;
+        const blob = new Blob([gpx], { type: 'application/gpx+xml' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `giro_moto.gpx`;
+        a.click();
+        clearBackup(); // Una volta esportato, puliamo il backup
+    }
+
+    function importGPX(event) {
+        const file = event.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = function(e) {
+            const xml = new DOMParser().parseFromString(e.target.result, "text/xml");
+            const pts = Array.from(xml.getElementsByTagName("trkpt")).map(p => [
+                parseFloat(p.getAttribute("lat")),
+                parseFloat(p.getAttribute("lon"))
+            ]);
+            if (pts.length) {
+                L.polyline(pts, {color: '#3498db', weight: 4, dashArray: '5, 10'}).addTo(map);
+                map.fitBounds(L.polyline(pts).getBounds());
+            }
+        };
+        reader.readAsText(file);
+    }
+</script>
+</body>
+</html>
